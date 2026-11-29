@@ -127,7 +127,12 @@ If the video is a stream with a webcam box in one corner, ClipGaskeun can separa
 ```
 clipgaskeun stream.mp4 --cam 1480,40,400,300 --cam-preview --cam-waktu 1:30
 ```
-You get two images next to your video: `stream_cam.png` (a red box on a frame, adjust the numbers if it's off) and `stream_layout.png` (all layouts side by side, to pick from).
+You get three images next to your video: `stream_cam.png` (a red box on a frame, adjust the numbers if it's off), `stream_layout.png` (all layouts side by side, to pick from) and `stream_wajah.png` (the `split` face panel at full size, to judge sharpness). The terminal also shows the video size and how much the face is enlarged.
+
+It also works straight from a **YouTube link**. ClipGaskeun downloads a few seconds around `--cam-waktu` (time in the YouTube video) at the same resolution it renders with, so `--cam` numbers that fit the preview also fit the result. The images are saved in the folder you run it from, named after the video ID:
+```
+clipgaskeun "https://www.youtube.com/watch?v=ID" --cam 0,462,388,240 --cam-preview --cam-waktu 1:02:30
+```
 
 **2. Render with a layout:**
 ```
@@ -137,7 +142,7 @@ clipgaskeun stream.mp4 --cut 1:05-1:40 --cam 1480,40,400,300 --layout "0-5:split
 
 | Layout | Look |
 |---|---|
-| `split` (default) | Face on top, game below (half the screen each). |
+| `split` (default) | Face on top, game below (half the screen each; change it with `--split-wajah`). |
 | `pip-kanan-atas`, `pip-kiri-atas`, `pip-kanan-bawah`, `pip-kiri-bawah` | Game fills the screen, the face becomes a small white-bordered box in that corner (top-right, top-left, bottom-right, bottom-left). |
 | `pip@X,Y` | Same, but free position in percent, e.g. `pip@79,12` (top right). |
 | `wajah-penuh` | Face in the middle on a blurred background. |
@@ -146,7 +151,10 @@ clipgaskeun stream.mp4 --cut 1:05-1:40 --cam 1480,40,400,300 --layout "0-5:split
 - Layouts can **change over time**: `0-5:split,5-12:pip-kanan-atas,12-:wajah-penuh`. Times are relative to the **start of the result** (like `--srt`), not the original video. Parts you don't mention use `split`. Ranges must not overlap.
 - When the game is cropped to vertical, the kept part is picked automatically: near the centre but away from the webcam box, so the face doesn't also show up in the game panel. To set it yourself: `--game-fokus 0` (left) to `100` (right).
 - No automatic face detection and no mouse dragging. You give the webcam position with `--cam`, and `--cam-preview` helps you get the numbers right.
-- `wajah-penuh` quality is limited by the stream's webcam resolution. A small box (e.g. 300 px) looks softer when enlarged.
+- Face sharpness is limited by the stream's webcam resolution. A small box (e.g. 390 px) is enlarged up to 4x in `split` and starts to look soft. Two options help:
+  - `--split-wajah 35`: the face panel takes only 35% of the screen height (default 50). The face isn't enlarged as much (about 2.8x for a 388x240 webcam) and the game panel gets taller. In exchange the game is shown bigger, so more of its left and right edges is cropped. Range 25-60.
+  - `--tajam`: cleans compression noise from the webcam first, then sharpens edges after enlarging. Applies to every layout that shows the face.
+  - Example: `clipgaskeun stream.mp4 --cut 1:05-1:40 --cam 0,462,388,240 --split-wajah 35 --tajam --sub-pos tengah`
 - Subtitles work as usual. `--sub-pos tengah` (middle) puts them at the seam between face and game in `split`.
 
 ### Where is the result, and will it be overwritten?
@@ -187,7 +195,9 @@ Without `--preset`: white subtitles with a black outline below the video. Option
 | `--cam x,y,w,h` | Where the webcam box is in the stream video (pixels). Enables the face layouts (see above). |
 | `--layout` | `split`, `pip-kanan-atas`, `wajah-penuh`, `game-penuh`, ... or changing over time. Needs `--cam`. |
 | `--game-fokus` | Which part of the game is kept: `0` left to `100` right. Default: automatic. |
-| `--cam-preview`, `--cam-waktu` | Save a preview image of the webcam box and all layouts, then exit. |
+| `--split-wajah` | Face panel height in `split`, percent 25-60 (default 50). Smaller = sharper face, taller game panel (more cropped at the sides). |
+| `--tajam` | Sharpen the webcam image (remove noise, firm up edges). |
+| `--cam-preview`, `--cam-waktu` | Save a preview image of the webcam box and all layouts, then exit. Works for files and YouTube links. |
 | `--logo file.png` | PNG watermark in the top-left corner. |
 | `--logo-scale` | Logo size, `0.05`–`3` (default `0.62`). |
 | `--cek` | ("check") Check ffmpeg, faster-whisper, yt-dlp, etc. |

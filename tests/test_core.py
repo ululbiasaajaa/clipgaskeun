@@ -267,3 +267,79 @@ def test_cam_preview_makes_images(tmp_path):
     import pytest as _p
     with _p.raises(SystemExit):   # kotak di luar video ditolak
         cg.main([str(src), "--cam", "1200,600,320,240", "--cam-preview"])
+
+
+# ───────────── v0.5.1: --split-wajah, --tajam, --cam-preview dari link ─────────────
+def test_face_height_and_split_graph():
+    assert cg.face_height(None) == 960
+    assert cg.face_height(35) == 672
+    g = cg.layout_graph("split", "0:v", "c", (0, 462, 388, 240), 50, 0, (1920, 1080), face_h=672)
+    assert "crop=1080:672" in g and "scale=1080:1248" in g      # panel wajah 672, game 1248
+    assert "flags=lanczos" in g and "hqdn3d" not in g and "unsharp" not in g
+    t = cg.layout_graph("split", "0:v", "c", (0, 462, 388, 240), 50, 0, (1920, 1080), face_h=672, tajam=True)
+    assert "hqdn3d" in t and "unsharp" in t
+    for name in ("wajah-penuh", "pip-kanan-atas"):
+        assert "unsharp" in cg.layout_graph(name, "0:v", "c", (0, 462, 388, 240), 50, 0, (1920, 1080), tajam=True)
+
+
+def test_sub_follows_split_seam():
+    cfg = dict(cg.BASE, sub_pos="tengah", sub_color="FFFFFF", highlight="FFD400", seam=[(0.0, 5.0, 672)])
+    ass = cg.build_ass([{"start": 1.0, "end": 2.0, "text": "halo"}, {"start": 6.0, "end": 7.0, "text": "lagi"}], cfg)
+    assert "{\\pos(540,672)}halo" in ass          # di bagian split: di garis sambungan
+    assert "{\\pos" not in ass.split("lagi")[0].split("halo")[1]  # di luar split: posisi biasa
+    cfg["sub_pos"] = "bawah"
+    assert "\\pos" not in cg.build_ass([{"start": 1.0, "end": 2.0, "text": "halo"}], cfg)
+
+
+def test_url_name():
+    assert cg.url_name("https://www.youtube.com/watch?v=abcDEF12345&t=10") == "abcDEF12345"
+    assert cg.url_name("https://youtu.be/abcDEF12345") == "abcDEF12345"
+    assert cg.url_name("https://www.youtube.com/live/abcDEF12345?si=x") == "abcDEF12345"
+    assert cg.url_name("https://example.com/video") == "link"
+
+
+def test_split_wajah_needs_cam():
+    import pytest
+    with pytest.raises(SystemExit):
+        cg.main(["v.mp4", "--cut", "1-5", "--split-wajah", "35"])
+    with pytest.raises(SystemExit):
+        cg.main(["v.mp4", "--cut", "1-5", "--tajam"])
+    with pytest.raises(SystemExit):
+        cg.main(["v.mp4", "--cut", "1-5", "--cam", "10,10,100,100", "--split-wajah", "80"])
+
+
+def test_render_split_wajah_tajam_with_subs(tmp_path):
+    import pytest
+    if not cg.which_safe("ffmpeg") or not cg.which_safe("ffprobe"):
+        pytest.skip("butuh ffmpeg + ffprobe")
+    src = _make_stream(tmp_path)
+    srt = tmp_path / "s.srt"
+    srt.write_text("1\n00:00:00,500 --> 00:00:02,000\nhalo semua\n", encoding="utf-8")
+    out = tmp_path / "hasil.mp4"
+    cg.main([str(src), "--cut", "1-5", "--cam", "940,20,320,240", "--split-wajah", "35", "--tajam",
+             "--srt", str(srt), "--sub-pos", "tengah", "-o", str(out)])
+    assert cg.video_size(str(out)) == (1080, 1920)
+    dur, has_audio = cg.probe(str(out))
+    assert abs(dur - 4) < 0.3 and has_audio
+
+
+def test_cam_preview_from_link(tmp_path, monkeypatch):
+    import pytest
+    if not cg.which_safe("ffmpeg") or not cg.which_safe("ffprobe"):
+        pytest.skip("butuh ffmpeg + ffprobe")
+    src = _make_stream(tmp_path)
+    got = {}
+
+    def fake_download(ytdlp, url, start, end, prefix, audio_only=False, pad=cg.PAD):
+        got.update(url=url, start=start, end=end)
+        return str(src), 3600      # pura-pura file hasil unduhan dimulai di detik 1:00:00 video YouTube
+
+    monkeypatch.setattr(cg, "download_section", fake_download)
+    monkeypatch.setattr(cg, "find_ytdlp", lambda: ["yt-dlp"])
+    monkeypatch.chdir(tmp_path)
+    cg.main(["https://www.youtube.com/watch?v=abcDEF12345", "--cam", "940,20,320,240", "--cam-preview",
+             "--cam-waktu", "1:00:02", "--split-wajah", "35"])
+    assert got["start"] == 3602
+    for f in ("abcDEF12345_cam.png", "abcDEF12345_layout.png", "abcDEF12345_wajah.png"):
+        assert (tmp_path / f).is_file(), f
+    assert cg.video_size(str(tmp_path / "abcDEF12345_wajah.png")) == (1080, 672)

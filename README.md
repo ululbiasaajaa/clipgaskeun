@@ -125,7 +125,12 @@ Kalau videonya stream yang ada kotak webcam-nya di satu pojok, ClipGaskeun bisa 
 ```
 clipgaskeun stream.mp4 --cam 1480,40,400,300 --cam-preview --cam-waktu 1:30
 ```
-Hasilnya dua gambar di sebelah videomu: `stream_cam.png` (kotak merah di bingkai video, geser angkanya kalau meleset) dan `stream_layout.png` (semua tata letak berdampingan, supaya kamu bisa memilih).
+Hasilnya tiga gambar di sebelah videomu: `stream_cam.png` (kotak merah di bingkai video, geser angkanya kalau meleset), `stream_layout.png` (semua tata letak berdampingan, supaya kamu bisa memilih), dan `stream_wajah.png` (panel wajah `split` ukuran asli, untuk menilai ketajaman). Terminal juga menyebut ukuran video dan berapa kali wajahnya diperbesar.
+
+Bisa juga langsung dari **link YouTube**. ClipGaskeun mengunduh beberapa detik di sekitar `--cam-waktu` (waktu di video YouTube) dengan resolusi yang sama seperti saat merender, jadi angka `--cam` yang pas di pratinjau pasti pas juga di hasil. Gambarnya disimpan di folder tempatmu menjalankan, dinamai ID videonya:
+```
+clipgaskeun "https://www.youtube.com/watch?v=ID" --cam 0,462,388,240 --cam-preview --cam-waktu 1:02:30
+```
 
 **2. Render dengan tata letak:**
 ```
@@ -135,7 +140,7 @@ clipgaskeun stream.mp4 --cut 1:05-1:40 --cam 1480,40,400,300 --layout "0-5:split
 
 | Tata letak | Tampilan |
 |---|---|
-| `split` (default) | Wajah di atas, game di bawah (masing-masing setengah layar). |
+| `split` (default) | Wajah di atas, game di bawah (masing-masing setengah layar; ubah dengan `--split-wajah`). |
 | `pip-kanan-atas`, `pip-kiri-atas`, `pip-kanan-bawah`, `pip-kiri-bawah` | Game memenuhi layar, wajah jadi kotak kecil berbingkai putih di pojok itu. |
 | `pip@X,Y` | Seperti di atas, tetapi posisinya bebas dalam persen, mis. `pip@79,12` (kanan atas). |
 | `wajah-penuh` | Wajah di tengah layar dengan latar blur. |
@@ -144,7 +149,10 @@ clipgaskeun stream.mp4 --cut 1:05-1:40 --cam 1480,40,400,300 --layout "0-5:split
 - Tata letak bisa **berganti sesuai waktu**: `0-5:split,5-12:pip-kanan-atas,12-:wajah-penuh`. Waktunya relatif ke **awal hasil** (sama seperti `--srt`), bukan ke video asli. Bagian yang tidak disebut memakai `split`. Rentang tidak boleh tumpang tindih.
 - Saat game dipotong jadi vertikal, bagian yang dipertahankan dipilih otomatis: dekat tengah, tetapi menjauhi kotak webcam supaya wajah tidak ikut muncul di panel game. Mau menentukan sendiri: `--game-fokus 0` (kiri) sampai `100` (kanan).
 - Tidak ada deteksi wajah otomatis dan tidak ada geser pakai mouse. Letak webcam kamu tentukan lewat `--cam`, dan `--cam-preview` membantu memastikan angkanya pas.
-- Kualitas `wajah-penuh` dibatasi resolusi webcam di streamnya. Kalau kotaknya kecil (mis. 300 px), wajahnya akan terlihat lebih buram saat diperbesar.
+- Ketajaman wajah dibatasi resolusi webcam di streamnya. Kalau kotaknya kecil (mis. 390 px), wajahnya diperbesar sampai 4 kali di `split` dan mulai buram. Dua cara membantu:
+  - `--split-wajah 35`: panel wajah hanya 35% tinggi layar (default 50). Wajah tidak diperbesar terlalu jauh (sekitar 2,8 kali untuk webcam 388x240) dan panel game jadi lebih tinggi. Gantinya, game tampil lebih besar sehingga bagian kiri-kanannya lebih banyak terpotong. Pilihan 25-60.
+  - `--tajam`: bintik kompresi di webcam dibersihkan dulu, lalu tepinya ditegaskan setelah diperbesar. Berlaku di semua tata letak yang menampilkan wajah.
+  - Contoh: `clipgaskeun stream.mp4 --cut 1:05-1:40 --cam 0,462,388,240 --split-wajah 35 --tajam --sub-pos tengah`
 - Subtitle tetap bisa diatur seperti biasa. `--sub-pos tengah` menaruhnya di sambungan wajah dan game pada tata letak `split`.
 
 ### Di mana hasilnya, dan apakah tertimpa?
@@ -185,7 +193,9 @@ Tanpa `--preset`: subtitle putih bergaris tepi hitam di bawah video. Opsi yang k
 | `--cam x,y,w,h` | Letak kotak webcam di video stream (piksel). Mengaktifkan tata letak wajah (lihat di atas). |
 | `--layout` | `split`, `pip-kanan-atas`, `wajah-penuh`, `game-penuh`, ... atau berganti per waktu. Butuh `--cam`. |
 | `--game-fokus` | Bagian game yang dipertahankan: `0` kiri sampai `100` kanan. Default otomatis. |
-| `--cam-preview`, `--cam-waktu` | Simpan gambar pratinjau kotak webcam dan semua tata letak, lalu keluar. |
+| `--split-wajah` | Tinggi panel wajah di `split`, persen 25-60 (default 50). Lebih kecil = wajah lebih tajam, panel game lebih tinggi (kiri-kanan lebih terpotong). |
+| `--tajam` | Pertajam gambar webcam (bersihkan bintik, tegaskan tepi). |
+| `--cam-preview`, `--cam-waktu` | Simpan gambar pratinjau kotak webcam dan semua tata letak, lalu keluar. Bisa untuk file atau link YouTube. |
 | `--logo file.png` | Watermark PNG di pojok kiri atas. |
 | `--logo-scale` | Ukuran logo, `0.05`–`3` (default `0.62`). |
 | `--cek` | Periksa ffmpeg, faster-whisper, yt-dlp, dll. |

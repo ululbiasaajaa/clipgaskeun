@@ -14,7 +14,7 @@ import argparse, json, math, os, re, shutil, subprocess, sys, tempfile
 from contextlib import contextmanager
 from importlib.util import find_spec
 
-__version__ = "0.5.0"
+__version__ = "0.5.1"
 
 # ───────────── tampilan terminal: pakai rich kalau ada, kalau tidak teks biasa ─────────────
 try:
@@ -405,6 +405,17 @@ POS = {  # (Alignment ASS, MarginV) dalam piksel 1080x1920
 }
 
 
+def sub_y_at(cfg, t):
+    """Posisi Y tengah subtitle pada detik t kalau harus menempel di garis sambungan wajah/game (layout split
+    dengan --split-wajah), atau None = posisi biasa. cfg["seam"] = [(mulai, selesai, y)]."""
+    if cfg.get("sub_pos") != "tengah":
+        return None
+    for a, b, y in cfg.get("seam") or ():
+        if a <= t < b:
+            return y
+    return None
+
+
 def build_ass(lines, cfg):
     """Baris subtitle -> isi file .ass. cfg: font, font_size, sub_pos, sub_color, highlight, sub_bg, style."""
     size = round(cfg["font_size"] * SCALE)
@@ -429,6 +440,10 @@ Style: Default,{cfg['font']},{size},{primary},{primary},{outline_col},{ass_color
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
     hl = ass_color(cfg["highlight"])
+
+    def at(t):  # di layout split: subtitle "tengah" menempel di garis sambungan wajah/game
+        y = sub_y_at(cfg, t)
+        return "" if y is None else "{\\pos(540," + str(y) + ")}"
     ev = []
     for ln in lines:
         words = ln.get("words")
@@ -441,9 +456,9 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                     continue
                 parts = [("{\\c" + hl + "&}" + ass_text(x["text"]) + "{\\r}") if j == i else ass_text(x["text"])
                          for j, x in enumerate(words)]
-                ev.append(f"Dialogue: 0,{ass_time(s)},{ass_time(e)},Default,,0,0,0,,{' '.join(parts)}")
+                ev.append(f"Dialogue: 0,{ass_time(s)},{ass_time(e)},Default,,0,0,0,,{at(s)}{' '.join(parts)}")
         else:
-            ev.append(f"Dialogue: 0,{ass_time(ln['start'])},{ass_time(ln['end'])},Default,,0,0,0,,{ass_text(ln['text'])}")
+            ev.append(f"Dialogue: 0,{ass_time(ln['start'])},{ass_time(ln['end'])},Default,,0,0,0,,{at(ln['start'])}{ass_text(ln['text'])}")
     return head + "\n".join(ev) + "\n"
 
 
@@ -768,8 +783,11 @@ def build_parser():
     gc.add_argument("--layout", default=None, help="tata letak: split (wajah atas, game bawah), pip-kanan-atas / pip-kiri-atas / pip-kanan-bawah / pip-kiri-bawah / pip@X,Y (wajah kecil, X,Y persen), wajah-penuh, game-penuh. "
                     "Bisa berganti per waktu (relatif awal hasil): \"0-5:split,5-12:pip-kanan-atas,12-:wajah-penuh\". Default: split")
     gc.add_argument("--game-fokus", type=ranged(float, 0, 100), default=None, help="bagian game yang dipertahankan saat dipotong jadi vertikal: 0 = kiri, 50 = tengah, 100 = kanan. Default: otomatis, dekat tengah tetapi menjauhi kotak webcam")
-    gc.add_argument("--cam-preview", action="store_true", help="simpan gambar kotak --cam di salah satu bingkai + gambar semua tata letak, lalu keluar (tanpa merender)")
-    gc.add_argument("--cam-waktu", default="0:10", help="bingkai ke berapa yang dipakai --cam-preview (default 0:10)")
+    gc.add_argument("--split-wajah", type=ranged(int, 25, 60), default=None, help="tinggi panel wajah di layout split, persen dari tinggi layar 25-60 (default 50). "
+                    "Makin kecil, wajah makin tajam (tidak diperbesar terlalu jauh) dan panel game makin tinggi, tetapi bagian kiri-kanan game yang terlihat makin sempit. Coba 35")
+    gc.add_argument("--tajam", action="store_true", help="pertajam gambar webcam: kurangi bintik kompresi lalu tegaskan tepi. Berguna kalau webcam di video sumber kecil")
+    gc.add_argument("--cam-preview", action="store_true", help="simpan gambar kotak --cam di salah satu bingkai + gambar semua tata letak, lalu keluar (tanpa merender). Bisa untuk file atau link YouTube")
+    gc.add_argument("--cam-waktu", default="0:10", help="bingkai ke berapa yang dipakai --cam-preview (default 0:10). Untuk link = waktu di video YouTube")
     ap.add_argument("--logo", help="PNG watermark (pojok kiri atas)")
     ap.add_argument("--logo-scale", type=ranged(float, 0.05, 3.0), default=None, help="ukuran logo 0.05-3 (default 0.62)")
     ap.add_argument("--keep-tmp", action="store_true", help="jangan hapus folder kerja sementara")
@@ -883,12 +901,24 @@ def auto_focus(size, cam, aspect):
     return round(100 * x0 / (iw - ww), 2)
 
 
-def layout_graph(name, src, dst, cam, focus, tag, size=None):
+DENOISE = "hqdn3d=2:1.5:4:3"           # --tajam: buang bintik/kotak kompresi dulu (sebelum diperbesar)
+SHARPEN = "unsharp=5:5:0.9:5:5:0.0"   # --tajam: lalu tegaskan tepi (setelah diperbesar)
+
+
+def face_height(pct):
+    """Tinggi panel wajah di layout split (piksel, genap) dari --split-wajah (persen). None = setengah layar."""
+    return OUT_H // 2 if pct is None else round(OUT_H * pct / 100) // 2 * 2
+
+
+def layout_graph(name, src, dst, cam, focus, tag, size=None, face_h=None, tajam=False):
     """Satu tata letak -> potongan filtergraph ffmpeg: [src] (video sumber) -> [dst] (1080x1920).
-    focus: 0-100 (kiri..kanan) atau None = otomatis (menjauhi kotak webcam, perlu size = ukuran video sumber)."""
+    focus: 0-100 (kiri..kanan) atau None = otomatis (menjauhi kotak webcam, perlu size = ukuran video sumber).
+    face_h: tinggi panel wajah di split (default setengah). tajam: denoise + unsharp untuk webcam."""
     cx, cy, cw, ch = cam
     t = f"_{tag}"
-    crop_cam = f"crop={cw}:{ch}:{cx}:{cy}"
+    crop_cam = f"crop={cw}:{ch}:{cx}:{cy}" + (f",{DENOISE}" if tajam else "")
+    sharp = f",{SHARPEN}" if tajam else ""
+    lz = ":flags=lanczos"  # pembesaran webcam: lanczos lebih tajam daripada bawaan (bicubic)
 
     def game(w, h):  # penuhi w x h dari video sumber; f = bagian kiri..kanan yang dipertahankan
         f = focus if focus is not None else (auto_focus(size, cam, w / h) if size else 50.0)
@@ -897,15 +927,15 @@ def layout_graph(name, src, dst, cam, focus, tag, size=None):
     if name == "game-penuh":
         return f"[{src}]{game(OUT_W, OUT_H)},setsar=1[{dst}]"
     if name == "split":
-        half = OUT_H // 2
+        fh = face_h or OUT_H // 2
         return (f"[{src}]split=2[g{t}][f{t}];"
-                f"[f{t}]{crop_cam},scale={OUT_W}:{half}:force_original_aspect_ratio=increase,crop={OUT_W}:{half}[top{t}];"
-                f"[g{t}]{game(OUT_W, half)}[bot{t}];[top{t}][bot{t}]vstack,setsar=1[{dst}]")
+                f"[f{t}]{crop_cam},scale={OUT_W}:{fh}:force_original_aspect_ratio=increase{lz},crop={OUT_W}:{fh}{sharp}[top{t}];"
+                f"[g{t}]{game(OUT_W, OUT_H - fh)}[bot{t}];[top{t}][bot{t}]vstack,setsar=1[{dst}]")
     if name == "wajah-penuh":
         return (f"[{src}]{crop_cam},split=2[a{t}][b{t}];"
                 f"[a{t}]scale={OUT_W}:{OUT_H}:force_original_aspect_ratio=increase,crop={OUT_W}:{OUT_H},"
                 f"boxblur=15:2,eq=brightness=-0.08[bg{t}];"
-                f"[b{t}]scale={OUT_W}:-2[fg{t}];[bg{t}][fg{t}]overlay=0:(H-h)/2,setsar=1[{dst}]")
+                f"[b{t}]scale={OUT_W}:-2{lz}{sharp}[fg{t}];[bg{t}][fg{t}]overlay=0:(H-h)/2,setsar=1[{dst}]")
     # pip-*: game memenuhi layar, wajah jadi kotak kecil bersingkap putih
     pw = PIP_W
     ph = round(pw * ch / cw) // 2 * 2
@@ -917,50 +947,89 @@ def layout_graph(name, src, dst, cam, focus, tag, size=None):
         x = PIP_SIDE if "kiri" in name else OUT_W - bw - PIP_SIDE
         y = PIP_TOP if "atas" in name else OUT_H - bh - PIP_BOTTOM
     return (f"[{src}]split=2[g{t}][f{t}];[g{t}]{game(OUT_W, OUT_H)}[bg{t}];"
-            f"[f{t}]{crop_cam},scale={pw}:{ph},pad={bw}:{bh}:{PIP_BORDER}:{PIP_BORDER}:color=white[pip{t}];"
+            f"[f{t}]{crop_cam},scale={pw}:{ph}{lz}{sharp},pad={bw}:{bh}:{PIP_BORDER}:{PIP_BORDER}:color=white[pip{t}];"
             f"[bg{t}][pip{t}]overlay={x}:{y},setsar=1[{dst}]")
 
 
-def build_layout_chain(segments, cam, focus, src="0:v", dst="c", size=None):
+def build_layout_chain(segments, cam, focus, src="0:v", dst="c", size=None, face_h=None, tajam=False):
     """[(mulai, selesai, nama)] -> filtergraph yang menghasilkan [dst] 1080x1920, tata letak berganti sesuai waktu."""
     n = len(segments)
     if n == 1:
-        return layout_graph(segments[0][2], src, dst, cam, focus, 0, size)
+        return layout_graph(segments[0][2], src, dst, cam, focus, 0, size, face_h, tajam)
     parts = [f"[{src}]split={n}" + "".join(f"[s{i}]" for i in range(n))]
     for i, (a, b, name) in enumerate(segments):
         parts.append(f"[s{i}]trim=start={a:.4f}:end={b:.4f},setpts=PTS-STARTPTS[t{i}]")
-        parts.append(layout_graph(name, f"t{i}", f"l{i}", cam, focus, i, size))
+        parts.append(layout_graph(name, f"t{i}", f"l{i}", cam, focus, i, size, face_h, tajam))
     parts.append("".join(f"[l{i}]" for i in range(n)) + f"concat=n={n}:v=1:a=0[{dst}]")
     return ";".join(parts)
 
 
+def url_name(url):
+    """Nama pendek untuk file hasil dari link: ID video YouTube kalau bisa dibaca, kalau tidak 'link'."""
+    m = re.search(r"(?:[?&]v=|youtu\.be/|/shorts/|/live/|/embed/)([A-Za-z0-9_-]{6,})", url)
+    return m[1] if m else "link"
+
+
 def cam_preview(a):
-    """--cam-preview: simpan gambar bingkai video dengan kotak webcam (merah) + gambar semua tata letak berdampingan."""
+    """--cam-preview: simpan gambar bingkai video dengan kotak webcam (merah) + gambar semua tata letak berdampingan.
+    Untuk link YouTube: unduh beberapa detik di sekitar --cam-waktu dulu (resolusi sama dengan saat merender)."""
     cam = parse_cam(a.cam)
     if isinstance(cam, str):
         die(cam)
-    if not a.input or is_url(a.input) or not os.path.isfile(a.input):
-        die("--cam-preview butuh file video di komputer (bukan link). Contoh: clipgaskeun stream.mp4 --cam 1480,40,400,300 --cam-preview")
+    if not a.input:
+        die("--cam-preview butuh video atau link. Contoh: clipgaskeun stream.mp4 --cam 1480,40,400,300 --cam-preview")
     at = ts(a.cam_waktu)
     if at is None:
         die(f"Waktu --cam-waktu salah: {a.cam_waktu!r}. Contoh: 1:30")
-    size = video_size(a.input)
-    if size and (cam[0] + cam[2] > size[0] or cam[1] + cam[3] > size[1]):
-        die(f"Kotak webcam keluar dari video (video {size[0]}x{size[1]}, kotak {cam[0]},{cam[1]} + {cam[2]}x{cam[3]}).")
-    base = os.path.splitext(a.input)[0]
-    box_png, sheet_png = unique_path(base + "_cam.png"), unique_path(base + "_layout.png")
     ff = tool("ffmpeg")
-    run([ff, "-y", "-v", "error", "-ss", f"{at:.3f}", "-i", a.input, "-frames:v", "1", "-vf",
-         f"drawbox=x={cam[0]}:y={cam[1]}:w={cam[2]}:h={cam[3]}:color=red:t=6,scale=1280:-2", box_png])
-    n = len(LAYOUTS)
-    fc = f"[0:v]split={n}" + "".join(f"[p{i}]" for i in range(n)) + ";"
-    for i, name in enumerate(LAYOUTS):
-        fc += layout_graph(name, f"p{i}", f"o{i}", cam, a.game_fokus, i, size) + f";[o{i}]scale=270:480[z{i}];"
-    fc += "".join(f"[z{i}]" for i in range(n)) + f"hstack={n}[out]"
-    run([ff, "-y", "-v", "error", "-ss", f"{at:.3f}", "-i", a.input, "-frames:v", "1", "-filter_complex", fc,
-         "-map", "[out]", sheet_png])
+    tmp = None
+    try:
+        if is_url(a.input):
+            ytdlp = find_ytdlp()
+            if not ytdlp:
+                die("yt-dlp belum terpasang (dibutuhkan untuk link). Pasang: winget install yt-dlp  atau  pip install yt-dlp")
+            tmp = tempfile.mkdtemp(prefix="clipgaskeun_prev_")
+            say(f"mengunduh beberapa detik di sekitar {hms(at)} dari link ...", "bold cyan")
+            src, ds = download_section(ytdlp + ["--ffmpeg-location", ff], a.input, at, at + 1, os.path.join(tmp, "prev"))
+            seek = at - ds
+            dur, _ = probe(src)
+            if dur is not None and seek > dur:
+                die(f"--cam-waktu {a.cam_waktu} melewati akhir video YouTube-nya.")
+            base = url_name(a.input)
+        else:
+            if not os.path.isfile(a.input):
+                die(f"File tidak ada: {a.input}")
+            src, seek = a.input, at
+            base = os.path.splitext(a.input)[0]
+        size = video_size(src)
+        if size and (cam[0] + cam[2] > size[0] or cam[1] + cam[3] > size[1]):
+            die(f"Kotak webcam keluar dari video (video {size[0]}x{size[1]}, kotak {cam[0]},{cam[1]} + {cam[2]}x{cam[3]}).")
+        box_png, sheet_png = unique_path(base + "_cam.png"), unique_path(base + "_layout.png")
+        run([ff, "-y", "-v", "error", "-ss", f"{seek:.3f}", "-i", src, "-frames:v", "1", "-vf",
+             f"drawbox=x={cam[0]}:y={cam[1]}:w={cam[2]}:h={cam[3]}:color=red:t=6,scale=1280:-2", box_png])
+        fh = face_height(a.split_wajah)
+        n = len(LAYOUTS)
+        fc = f"[0:v]split={n}" + "".join(f"[p{i}]" for i in range(n)) + ";"
+        for i, name in enumerate(LAYOUTS):
+            fc += layout_graph(name, f"p{i}", f"o{i}", cam, a.game_fokus, i, size, fh, a.tajam) + f";[o{i}]scale=270:480[z{i}];"
+        fc += "".join(f"[z{i}]" for i in range(n)) + f"hstack={n}[out]"
+        run([ff, "-y", "-v", "error", "-ss", f"{seek:.3f}", "-i", src, "-frames:v", "1", "-filter_complex", fc,
+             "-map", "[out]", sheet_png])
+        # wajah di layout split, ukuran asli (tidak diperkecil): untuk menilai ketajaman
+        face_png = unique_path(base + "_wajah.png")
+        run([ff, "-y", "-v", "error", "-ss", f"{seek:.3f}", "-i", src, "-frames:v", "1", "-filter_complex",
+             layout_graph("split", "0:v", "s", cam, a.game_fokus, 0, size, fh, a.tajam) + f";[s]crop={OUT_W}:{fh}:0:0[out]",
+             "-map", "[out]", face_png])
+    finally:
+        if tmp:
+            shutil.rmtree(tmp, ignore_errors=True)
+    if size:
+        zoom = max(OUT_W / cam[2], fh / cam[3])
+        note(f"video {size[0]}x{size[1]}; wajah di split diperbesar {zoom:.1f}x"
+             + (" (di atas 3x mulai buram: coba --split-wajah 35 atau --tajam)" if zoom > 3 else ""))
     say(f"Gambar kotak webcam (merah): {box_png}", "bold green")
     say(f"Gambar semua tata letak ({', '.join(LAYOUTS)}): {sheet_png}", "bold green")
+    say(f"Wajah di layout split, ukuran asli: {face_png}", "bold green")
     say("Kalau kotak merahnya meleset, ubah angka --cam lalu jalankan lagi.")
 
 
@@ -1058,7 +1127,9 @@ def render_clip(a, cfg, url_mode, ytdlp, cuts, labels, out):
             if isinstance(segs_l, str):
                 die(segs_l)
             note("tata letak: " + ", ".join(f"{b - x:.1f}s {n}" for x, b, n in segs_l))
-            chain = build_layout_chain(segs_l, cam, a.game_fokus, size=size)
+            fh = face_height(a.split_wajah)
+            chain = build_layout_chain(segs_l, cam, a.game_fokus, size=size, face_h=fh, tajam=a.tajam)
+            cfg["seam"] = [(x, b, fh) for x, b, n in segs_l if n == "split"]
         else:
             chain = ("[0:v]split=2[a][b];[a]scale=540:960:force_original_aspect_ratio=increase,crop=540:960,"
                      "boxblur=15:2,scale=1080:1920,eq=brightness=-0.08[bg];[b]scale=1080:-2[fg];[bg][fg]overlay=0:(H-h)/2-120[c]")
@@ -1095,6 +1166,8 @@ def main(argv=None):
             ap.error("--cam-preview butuh --cam x,y,lebar,tinggi")
         cam_preview(a)
         return
+    if (a.split_wajah is not None or a.tajam) and not a.cam:
+        ap.error("--split-wajah dan --tajam butuh --cam (letak kotak webcam di video sumber)")
     if a.layout and not a.cam:
         ap.error("--layout butuh --cam (letak kotak webcam di video sumber). Cari angkanya dengan --cam-preview")
     if a.cam:
