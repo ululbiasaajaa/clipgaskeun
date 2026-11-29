@@ -14,7 +14,7 @@ import argparse, json, math, os, re, shutil, subprocess, sys, tempfile
 from contextlib import contextmanager
 from importlib.util import find_spec
 
-__version__ = "0.5.1"
+__version__ = "0.5.2"
 
 # ───────────── tampilan terminal: pakai rich kalau ada, kalau tidak teks biasa ─────────────
 try:
@@ -783,7 +783,7 @@ def build_parser():
     gc.add_argument("--layout", default=None, help="tata letak: split (wajah atas, game bawah), pip-kanan-atas / pip-kiri-atas / pip-kanan-bawah / pip-kiri-bawah / pip@X,Y (wajah kecil, X,Y persen), wajah-penuh, game-penuh. "
                     "Bisa berganti per waktu (relatif awal hasil): \"0-5:split,5-12:pip-kanan-atas,12-:wajah-penuh\". Default: split")
     gc.add_argument("--game-fokus", type=ranged(float, 0, 100), default=None, help="bagian game yang dipertahankan saat dipotong jadi vertikal: 0 = kiri, 50 = tengah, 100 = kanan. Default: otomatis, dekat tengah tetapi menjauhi kotak webcam")
-    gc.add_argument("--split-wajah", type=ranged(int, 25, 60), default=None, help="tinggi panel wajah di layout split, persen dari tinggi layar 25-60 (default 50). "
+    gc.add_argument("--split-wajah", type=ranged(int, 25, 60), default=None, help="tinggi panel wajah di layout split, persen dari tinggi layar 25-60 (default 40). "
                     "Makin kecil, wajah makin tajam (tidak diperbesar terlalu jauh) dan panel game makin tinggi, tetapi bagian kiri-kanan game yang terlihat makin sempit. Coba 35")
     gc.add_argument("--tajam", action="store_true", help="pertajam gambar webcam: kurangi bintik kompresi lalu tegaskan tepi. Berguna kalau webcam di video sumber kecil")
     gc.add_argument("--cam-preview", action="store_true", help="simpan gambar kotak --cam di salah satu bingkai + gambar semua tata letak, lalu keluar (tanpa merender). Bisa untuk file atau link YouTube")
@@ -901,13 +901,14 @@ def auto_focus(size, cam, aspect):
     return round(100 * x0 / (iw - ww), 2)
 
 
+DEFAULT_SPLIT_WAJAH = 40  # persen tinggi layar untuk wajah di split (v0.5.2; sebelumnya 50 = wajah diperbesar ~4x)
 DENOISE = "hqdn3d=2:1.5:4:3"           # --tajam: buang bintik/kotak kompresi dulu (sebelum diperbesar)
 SHARPEN = "unsharp=5:5:0.9:5:5:0.0"   # --tajam: lalu tegaskan tepi (setelah diperbesar)
 
 
 def face_height(pct):
-    """Tinggi panel wajah di layout split (piksel, genap) dari --split-wajah (persen). None = setengah layar."""
-    return OUT_H // 2 if pct is None else round(OUT_H * pct / 100) // 2 * 2
+    """Tinggi panel wajah di layout split (piksel, genap) dari --split-wajah (persen). None = DEFAULT_SPLIT_WAJAH."""
+    return round(OUT_H * (DEFAULT_SPLIT_WAJAH if pct is None else pct) / 100) // 2 * 2
 
 
 def layout_graph(name, src, dst, cam, focus, tag, size=None, face_h=None, tajam=False):
@@ -927,7 +928,7 @@ def layout_graph(name, src, dst, cam, focus, tag, size=None, face_h=None, tajam=
     if name == "game-penuh":
         return f"[{src}]{game(OUT_W, OUT_H)},setsar=1[{dst}]"
     if name == "split":
-        fh = face_h or OUT_H // 2
+        fh = face_h or face_height(None)
         return (f"[{src}]split=2[g{t}][f{t}];"
                 f"[f{t}]{crop_cam},scale={OUT_W}:{fh}:force_original_aspect_ratio=increase{lz},crop={OUT_W}:{fh}{sharp}[top{t}];"
                 f"[g{t}]{game(OUT_W, OUT_H - fh)}[bot{t}];[top{t}][bot{t}]vstack,setsar=1[{dst}]")
@@ -1026,7 +1027,7 @@ def cam_preview(a):
     if size:
         zoom = max(OUT_W / cam[2], fh / cam[3])
         note(f"video {size[0]}x{size[1]}; wajah di split diperbesar {zoom:.1f}x"
-             + (" (di atas 3x mulai buram: coba --split-wajah 35 atau --tajam)" if zoom > 3 else ""))
+             + (" (di atas 3,5x mulai buram: coba --split-wajah 35 atau --tajam)" if zoom > 3.5 else ""))
     say(f"Gambar kotak webcam (merah): {box_png}", "bold green")
     say(f"Gambar semua tata letak ({', '.join(LAYOUTS)}): {sheet_png}", "bold green")
     say(f"Wajah di layout split, ukuran asli: {face_png}", "bold green")

@@ -271,7 +271,8 @@ def test_cam_preview_makes_images(tmp_path):
 
 # ───────────── v0.5.1: --split-wajah, --tajam, --cam-preview dari link ─────────────
 def test_face_height_and_split_graph():
-    assert cg.face_height(None) == 960
+    assert cg.face_height(None) == 768          # default 40%
+    assert cg.face_height(50) == 960
     assert cg.face_height(35) == 672
     g = cg.layout_graph("split", "0:v", "c", (0, 462, 388, 240), 50, 0, (1920, 1080), face_h=672)
     assert "crop=1080:672" in g and "scale=1080:1248" in g      # panel wajah 672, game 1248
